@@ -3,17 +3,45 @@ import joblib
 import numpy as np
 import pandas as pd
 from flask_cors import CORS
+import warnings
+
+# Suppress sklearn version warnings
+warnings.filterwarnings('ignore', category=UserWarning)
+warnings.filterwarnings('ignore', message='.*InconsistentVersionWarning.*')
 
 app = Flask(__name__)
 CORS(app)
 
-# Load all models and scalers
+# Load all models and scalers with error handling
+def load_model_safe(path, model_name):
+    try:
+        model = joblib.load(path)
+        # Force models to use CPU if they were trained on GPU
+        if hasattr(model, 'set_params'):
+            try:
+                model.set_params(device='cpu')
+            except:
+                pass
+        # For calibrated models, set base estimator to CPU
+        if hasattr(model, 'calibrated_classifiers_'):
+            for calibrated_clf in model.calibrated_classifiers_:
+                if hasattr(calibrated_clf.estimator, 'set_params'):
+                    try:
+                        calibrated_clf.estimator.set_params(device='cpu')
+                    except:
+                        pass
+        print(f"✓ {model_name} loaded successfully")
+        return model
+    except Exception as e:
+        print(f"✗ Error loading {model_name}: {e}")
+        return None
+
 models = {
-    'diabetes': joblib.load('model/diabetes_model_gpu.pkl'),
-    'heart': joblib.load('model/heart_model_gpu.pkl'),
-    'kidney': joblib.load('model/kidney_model_gpu.pkl'),
-    'liver': joblib.load('model/liver_model_gpu_calibrated.pkl'),
-    'lung': joblib.load('model/lung_model_gpu_calibrated.pkl')
+    'diabetes': load_model_safe('model/diabetes_model_gpu.pkl', 'Diabetes'),
+    'heart': load_model_safe('model/heart_model_gpu.pkl', 'Heart'),
+    'kidney': load_model_safe('model/kidney_model_gpu.pkl', 'Kidney'),
+    'liver': load_model_safe('model/liver_model_gpu_calibrated.pkl', 'Liver'),
+    'lung': load_model_safe('model/lung_model_gpu_calibrated.pkl', 'Lung')
 }
 
 scalers = {
@@ -25,6 +53,11 @@ scalers = {
 
 def prepare_diabetes_input(data):
     """Prepare input for diabetes model"""
+    feature_names = [
+        'HighBP', 'HighChol', 'CholCheck', 'BMI', 'Smoker', 'Stroke',
+        'HeartDiseaseorAttack', 'PhysActivity', 'HvyAlcoholConsump',
+        'GenHlth', 'MentHlth', 'PhysHlth', 'DiffWalk', 'Sex', 'Age'
+    ]
     features = [
         data.get('high_bp', 0),
         data.get('high_chol', 0),
@@ -42,7 +75,7 @@ def prepare_diabetes_input(data):
         data.get('gender', 1),  # 1=Male, 0=Female
         data.get('age', 5)  # Age category
     ]
-    X = np.array(features).reshape(1, -1)
+    X = pd.DataFrame([features], columns=feature_names)
     X_scaled = scalers['diabetes'].transform(X)
     return X_scaled
 
@@ -50,6 +83,9 @@ def prepare_diabetes_input(data):
 def prepare_heart_input(data):
     """Prepare input for heart model"""
     # age, gender, height, weight, ap_hi, ap_lo, cholesterol, gluc, smoke, alco, active
+    # Note: Feature names must match exactly what was used during training
+    feature_names = ['age_years', 'gender', 'height', 'weight', 'ap_hi', 'ap_lo', 
+                     'cholesterol', 'gluc', 'smoke', 'alco', 'active']
     features = [
         data.get('age', 50),  # Age in years (already converted during training)
         data.get('gender', 2),  # 1=Female, 2=Male
@@ -63,13 +99,20 @@ def prepare_heart_input(data):
         data.get('alcohol', 0),
         data.get('active', 1)
     ]
-    X = np.array(features).reshape(1, -1)
+    X = pd.DataFrame([features], columns=feature_names)
     X_scaled = scalers['heart'].transform(X)
     return X_scaled
 
 
 def prepare_kidney_input(data):
     """Prepare input for kidney model"""
+    feature_names = [
+        'Age', 'BMI', 'Smoking', 'PhysicalActivity', 'FamilyHistoryKidneyDisease',
+        'SerumCreatinine', 'BUNLevels', 'GFR', 'ProteinInUrine', 'ACR',
+        'SerumElectrolytesSodium', 'SerumElectrolytesPotassium', 
+        'SerumElectrolytesCalcium', 'SerumElectrolytesPhosphorus',
+        'HemoglobinLevels', 'SystolicBP', 'DiastolicBP', 'Edema'
+    ]
     features = [
         data.get('age', 50),
         data.get('bmi', 25.0),
@@ -90,7 +133,7 @@ def prepare_kidney_input(data):
         data.get('diastolic_bp', 80),
         data.get('edema', 0)
     ]
-    X = np.array(features).reshape(1, -1)
+    X = pd.DataFrame([features], columns=feature_names)
     X_scaled = scalers['kidney'].transform(X)
     return X_scaled
 
@@ -152,64 +195,77 @@ def predict():
         results = {}
         
         # Diabetes prediction
-        try:
-            X_diabetes = prepare_diabetes_input(data)
-            diabetes_pred = models['diabetes'].predict_proba(X_diabetes)[0][1]
-            results['diabetes'] = {
-                'risk_percentage': round(diabetes_pred * 100, 2),
-                'risk_level': get_risk_level(diabetes_pred)
-            }
-        except Exception as e:
-            results['diabetes'] = {'error': str(e)}
+        if models['diabetes'] is not None:
+            try:
+                X_diabetes = prepare_diabetes_input(data)
+                diabetes_pred = models['diabetes'].predict_proba(X_diabetes)[0][1]
+                results['diabetes'] = {
+                    'risk_percentage': round(diabetes_pred * 100, 2),
+                    'risk_level': get_risk_level(diabetes_pred)
+                }
+            except Exception as e:
+                print(f"Diabetes prediction error: {e}")
+                results['diabetes'] = {'error': str(e), 'risk_percentage': 0, 'risk_level': 'Error'}
         
         # Heart prediction
-        try:
-            X_heart = prepare_heart_input(data)
-            heart_pred = models['heart'].predict_proba(X_heart)[0][1]
-            results['heart'] = {
-                'risk_percentage': round(heart_pred * 100, 2),
-                'risk_level': get_risk_level(heart_pred)
-            }
-        except Exception as e:
-            results['heart'] = {'error': str(e)}
+        if models['heart'] is not None:
+            try:
+                X_heart = prepare_heart_input(data)
+                heart_pred = models['heart'].predict_proba(X_heart)[0][1]
+                results['heart'] = {
+                    'risk_percentage': round(heart_pred * 100, 2),
+                    'risk_level': get_risk_level(heart_pred)
+                }
+            except Exception as e:
+                print(f"Heart prediction error: {e}")
+                results['heart'] = {'error': str(e), 'risk_percentage': 0, 'risk_level': 'Error'}
         
         # Kidney prediction
-        try:
-            X_kidney = prepare_kidney_input(data)
-            kidney_pred = models['kidney'].predict_proba(X_kidney)[0][1]
-            results['kidney'] = {
-                'risk_percentage': round(kidney_pred * 100, 2),
-                'risk_level': get_risk_level(kidney_pred)
-            }
-        except Exception as e:
-            results['kidney'] = {'error': str(e)}
+        if models['kidney'] is not None:
+            try:
+                X_kidney = prepare_kidney_input(data)
+                kidney_pred = models['kidney'].predict_proba(X_kidney)[0][1]
+                results['kidney'] = {
+                    'risk_percentage': round(kidney_pred * 100, 2),
+                    'risk_level': get_risk_level(kidney_pred)
+                }
+            except Exception as e:
+                print(f"Kidney prediction error: {e}")
+                results['kidney'] = {'error': str(e), 'risk_percentage': 0, 'risk_level': 'Error'}
         
         # Liver prediction
-        try:
-            X_liver = prepare_liver_input(data)
-            liver_pred = models['liver'].predict_proba(X_liver)[0][1]
-            results['liver'] = {
-                'risk_percentage': round(liver_pred * 100, 2),
-                'risk_level': get_risk_level(liver_pred)
-            }
-        except Exception as e:
-            results['liver'] = {'error': str(e)}
+        if models['liver'] is not None:
+            try:
+                X_liver = prepare_liver_input(data)
+                liver_pred = models['liver'].predict_proba(X_liver)[0][1]
+                results['liver'] = {
+                    'risk_percentage': round(liver_pred * 100, 2),
+                    'risk_level': get_risk_level(liver_pred)
+                }
+            except Exception as e:
+                print(f"Liver prediction error: {e}")
+                results['liver'] = {'error': str(e), 'risk_percentage': 0, 'risk_level': 'Error'}
         
         # Lung prediction
-        try:
-            X_lung = prepare_lung_input(data)
-            lung_pred = models['lung'].predict_proba(X_lung)[0][1]
-            results['lung'] = {
-                'risk_percentage': round(lung_pred * 100, 2),
-                'risk_level': get_risk_level(lung_pred)
-            }
-        except Exception as e:
-            results['lung'] = {'error': str(e)}
+        if models['lung'] is not None:
+            try:
+                X_lung = prepare_lung_input(data)
+                lung_pred = models['lung'].predict_proba(X_lung)[0][1]
+                results['lung'] = {
+                    'risk_percentage': round(lung_pred * 100, 2),
+                    'risk_level': get_risk_level(lung_pred)
+                }
+            except Exception as e:
+                print(f"Lung prediction error: {e}")
+                results['lung'] = {'error': str(e), 'risk_percentage': 0, 'risk_level': 'Error'}
         
         return jsonify(results)
     
     except Exception as e:
-        return jsonify({'error': str(e)}), 400
+        print(f"General prediction error: {e}")
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': str(e)}), 500
 
 
 def get_risk_level(probability):

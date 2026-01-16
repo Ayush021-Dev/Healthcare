@@ -617,11 +617,11 @@
             const diastolic = parseInt(document.getElementById('diastolic_bp').value);
             const badge = document.getElementById('bp_status');
             
-            if (systolic >= 140 || diastolic >= 90) {
+            if (systolic >= 140 || diastolic >= 95) {
                 badge.textContent = 'High BP';
                 badge.style.background = '#f8d7da';
                 badge.style.color = '#721c24';
-            } else if (systolic >= 130 || diastolic >= 80) {
+            } else if (systolic >= 125 || diastolic >= 85) {
                 badge.textContent = 'Elevated';
                 badge.style.background = '#fff3cd';
                 badge.style.color = '#856404';
